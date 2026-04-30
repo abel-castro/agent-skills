@@ -1,46 +1,13 @@
----
-name: ai-first-docs
-description: Transform a project's documentation to the AI-first approach from the blog post "The Problem With Splitting Human and Agent Docs" by Abel Castro (https://abelcastro.dev/blog/the-problem-with-splitting-human-and-agent-docs). Use this skill whenever the user wants to migrate, reorganize, audit, or restructure project docs so the same content serves both humans and AI agents. Trigger on mentions of cleaning up CLAUDE.md or AGENTS.md, reducing drift between human and agent docs, sorting docs by content type rather than audience, module READMEs for agent context, AI-first documentation, consolidating split docs, writing less documentation for agents, thin navigation files, or the blog post by name or URL. Also trigger on phrases like "restructure my docs for agents", "my CLAUDE.md and README have drifted", "our agent docs duplicate the human ones", or "migrate this repo to one README per module".
----
-
-# AI-First Documentation Migration
-
-Transform a project's docs so the same content serves both humans and AI agents, sorted by content type rather than by audience. Source: https://abelcastro.dev/blog/the-problem-with-splitting-human-and-agent-docs.
-
-## Core principles
-
-1. Sort by content type, not by audience. One README per meaningful module, read by both humans and agents.
-2. If a tool can enforce it, let it. Automated checks belong in tooling (ESLint, ruff, TypeScript strict, pre-commit, CI), not in prose.
-3. Prose has real costs. Every line in a CLAUDE.md burns tokens on every agent session and invites over-production. Write less.
-4. Agent-only rules are the exception. They earn their place in `.claude/rules/` only when three conditions hold (see below).
-5. Specs are the exception. They earn their place in `docs/specs/` only when three other conditions hold (see below).
-
-## Target structure
-
-The goal is a repo shaped roughly like this:
-
-```
-repo/
-├── README.md                # Navigation: what this is, how to run it
-├── CLAUDE.md                # Thin index pointing at READMEs and conventions
-├── .eslintrc / ruff.toml    # Automated checks in tooling
-├── .husky/, .github/ci.yml  # Pre-commit and CI gates
-├── .claude/rules/           # Agent-only rules (few, each earning its place)
-├── docs/
-│   ├── architecture.md      # System overview (optional)
-│   ├── conventions.md       # Judgment-based constraints only
-│   └── specs/               # Cross-cutting features (rare)
-└── modules/
-    └── some-module/
-        └── README.md        # Module context for humans and agents
-```
 
 ## Content-type decision tree
 
 For every piece of documentation (existing or new), walk through these questions in order and stop at the first match:
 
 1. Is it per-module purpose, dependencies, or internal patterns?
-   Module `README.md`, co-located with the code. Same file for humans and agents.
+
+   First confirm the directory is a single logical module — it owns one conceptual thing. If the directory is a *container of sub-modules* (e.g. `src/orders/` holding `orders/`, `order-mails/`, `order-approval/`, `order-blockers/`), a top-level README there over-claims: a reader will expect it to describe the whole folder. In that case either (a) keep a purpose-specific filename (`OrderStatusReadme.md`, `BillingOverview.md`) or (b) put the README inside the specific sub-module it describes.
+
+   Otherwise: module `README.md`, co-located with the code. Same file for humans and agents.
 
 2. Is it a constraint a linter or type checker can enforce?
    Move to tooling config. ESLint, ruff, TypeScript strict, pre-commit, CI. No prose needed.
@@ -91,10 +58,15 @@ Produce an inventory the user can read in one pass:
 
 - Every `.md` file in the repo, with its path, line count, and a one-sentence summary of what it covers.
 - Every agent-specific file: `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.cursor/`, `.cursorrules`, `.windsurfrules`, or similar.
+- Every **symlink** under project root, `.github/`, `.claude/`, `.cursor/`, or similar agent directories (`find . -type l -not -path "./node_modules/*" -not -path "./.git/*"`). Flag them as *likely intentional aliases* and note what each one points at. Do not treat a symlink and its target as duplicate content — the symlink usually exists so a specific tool or workflow finds the file at an expected path (e.g. `.github/copilot-instructions.md` → `../AGENTS.md`). Verify purpose with the user before removing.
 - Every tooling config that enforces constraints: `.eslintrc*`, `ruff.toml`, `pyproject.toml` lint sections, `tsconfig.json` strictness, pre-commit configs, CI workflows.
 - Every meaningful module directory that lacks a README.
 
-Present this inventory to the user before proposing any changes.
+Also ask the user (if not already clear):
+
+- **Which agent tools does the team use?** Claude Code, OpenAI Codex CLI, GitHub Copilot, Cursor, Windsurf, multiple? Different tools auto-load different files, which shapes the delivery mechanism in step 4.5.
+
+Present this inventory (and the recorded tool list) to the user before proposing any changes.
 
 ### 2. Categorize
 
@@ -110,7 +82,7 @@ For each doc or section from the audit, tag it using the decision tree above. Va
 - `cross-cutting-spec` (candidate, still needs the three-part test)
 - `unclear` (hand back to the user)
 
-Flag duplication: any content that appears in both a human doc and an agent doc goes on a merge list.
+Flag duplication: any content that appears in both a human doc and an agent doc goes on a merge list. Symlinks are not duplication — do not propose removing the target of a symlink on those grounds.
 
 ### 3. Plan the moves
 
@@ -127,12 +99,40 @@ Do not execute yet. Show the plan and wait for approval.
 
 For every candidate agent rule and every candidate spec, walk through the corresponding three-part test and record the outcome for each condition. If any condition is uncertain, hand back to the user with a specific question rather than guessing.
 
+### 4.5 Decide the agent-delivery mechanism
+
+If the pre-migration repo had any path-scoped agent rules (`.claude/rules/*.md` with `paths:`/`globs:` frontmatter, `.cursor/rules/`, `.windsurfrules`, or similar), removing them leaves a delivery gap: content that *was* reaching agents auto-scoped by file path is now in READMEs that agents have to discover.
+
+Don't skip this step even when no such rules existed — the same decision determines where conventions and package READMEs are loaded from.
+
+Decide with the user, using the agent-tool list recorded in step 1:
+
+1. **Is path-scoped loading worth preserving?** For a small repo (~3 packages, ~300 lines of combined READMEs), eager-loading everything at session start is usually fine — simpler and cheap. For a larger monorepo, lazy per-package loading saves tokens but adds per-package memory files.
+
+2. **What delivery shape matches the tool list?**
+
+   | Tool | Auto-loads | Path-scoped? |
+   |---|---|---|
+   | Claude Code | `CLAUDE.md` (root + per-directory) | Yes, per-directory |
+   | OpenAI Codex CLI | `AGENTS.md` (root + per-directory) | Yes, per-directory |
+   | GitHub Copilot | `.github/copilot-instructions.md` (single) | No |
+   | Cursor | `.cursor/rules/*.md` with `globs:` frontmatter | Yes, by glob |
+
+3. **Pick a shape. Common options:**
+   - **Eager, single-agent:** root `CLAUDE.md` or `AGENTS.md` with `@`-imports of conventions and key READMEs. Simplest. Good for small repos.
+   - **Lazy, single-agent:** per-package `CLAUDE.md` (or `AGENTS.md`) files that `@`-import the package `README.md`. Claude Code / Codex CLI auto-load these by directory. Token-efficient on large repos, extra files on small ones.
+   - **Multi-agent:** combine the above with symlinks (e.g. per-package `CLAUDE.md` → `AGENTS.md`) so both tools find their expected filename, plus tool-specific config where needed (`.cursor/rules/`, `.github/copilot-instructions.md` usually as a symlink to `AGENTS.md`).
+   - **Trust-based:** root navigation only; rely on agents to follow links from `AGENTS.md` / `CLAUDE.md` to per-package READMEs. Smallest footprint, no auto-loading guarantee.
+
+Produce a small matrix showing where each agent-tool in the list lands, and present it for approval before execution. Record the chosen shape so step 5 can implement it.
+
 ### 5. Execute
 
 Apply the approved plan:
 
 - Create or update module READMEs using the template in `assets/templates.md`.
-- Write a thin `CLAUDE.md` using the template. It should be pointers, not content.
+- Write a thin `CLAUDE.md` / `AGENTS.md` using the template. They should be pointers, not content.
+- Wire up the agent-delivery mechanism chosen in step 4.5 (add `@`-imports, create per-package memory files, set up symlinks).
 - Consolidate judgment-based constraints into `docs/conventions.md`.
 - Extract automatable constraints as tooling tasks. For each, state what the user needs to wire up (add an ESLint rule, a pre-commit hook, a ruff config entry, a CI check). Do not attempt to configure tooling without the user confirming the exact setup.
 - Move per-task intent into ticket notes or delete it from the repo.
@@ -149,6 +149,7 @@ Check each of these before calling the migration done:
 - Every `.claude/rules/*.md` passes the three-part rule test.
 - Every `docs/specs/*.md` passes the three-part spec test.
 - Nothing in prose repeats a type definition, interface, or schema.
+- The delivery mechanism from step 4.5 is wired up and working for every agent tool on the recorded list.
 
 Produce a summary: files created, moved, merged, deleted, and a list of items still needing user judgment.
 
@@ -169,6 +170,7 @@ Be explicit with the user about these limits from the start:
 - It will not write the architectural-pattern entries in `conventions.md`. Those need the user's judgment.
 - It will not scope specs. The user decides what counts as cross-cutting.
 - It will not move or delete files without the user approving the plan produced in step 3.
+- It will not pick the delivery mechanism in step 4.5 unilaterally. That depends on which agent tools the team uses and how large the repo is.
 
 ## Templates
 
